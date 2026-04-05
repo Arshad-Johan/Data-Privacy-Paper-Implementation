@@ -9,6 +9,7 @@ From the paper:
 """
 import numpy as np
 import pandas as pd
+from tabulate import tabulate
 from src.rule_mining import mine_rules
 
 
@@ -152,47 +153,49 @@ def full_evaluation(original_fuzzified_df, sanitized_fuzzified_df,
 
 
 def print_evaluation(results, original_df=None, sanitized_df=None):
-    """Pretty-print evaluation results."""
-    print("\n" + "=" * 70)
-    print("  EVALUATION RESULTS")
-    print("=" * 70)
+    """Pretty-print evaluation results using tabulate."""
+    print("\n" + "╔" + "═" * 68 + "╗")
+    print("║" + "EVALUATION RESULTS".center(68) + "║")
+    print("╚" + "═" * 68 + "╝")
     
-    print(f"\n  Original rules mined:     {results['original_rule_count']}")
-    print(f"  Sanitized rules mined:    {results['sanitized_rule_count']}")
-    print(f"  Sensitive rules targeted: {results['sensitive_rule_count']}")
-    print(f"  Successfully hidden:      {results['hidden_rule_count']}")
-    print(f"  Hiding failures:          {results['hiding_failure_count']}")
-    print(f"  Lost rules (side effect): {results['lost_rule_count']}")
-    print(f"  Ghost rules (side effect):{results['ghost_rule_count']}")
+    # 1. Core Metrics Table
+    metrics_data = [
+        ["Original Rules Mined", results['original_rule_count']],
+        ["Sanitized Rules Mined", results['sanitized_rule_count']],
+        ["Sensitive Rules Targeted", results['sensitive_rule_count']],
+        ["Successfully Hidden", results['hidden_rule_count']],
+        ["Hiding Failures", results['hiding_failure_count']],
+        ["Lost Rules (Side Effect)", results['lost_rule_count']],
+        ["Ghost Rules (Side Effect)", results['ghost_rule_count']]
+    ]
     
     if original_df is not None and sanitized_df is not None:
         total, modified = compute_modified_entries(original_df, sanitized_df)
-        print(f"\n  Total data entries:       {total}")
-        print(f"  Modified entries:         {modified}")
-        print(f"  Modification ratio:       {modified/total*100:.2f}%")
+        metrics_data.extend([
+            ["Total Data Entries", total],
+            ["Modified Entries", modified],
+            ["Modification Ratio", f"{modified/total*100:.2f}%"]
+        ])
     
-    if results['hidden_rules']:
-        print(f"\n  --- Hidden Rules ---")
-        for r in results['hidden_rules']:
-            print(f"    {r['rule_str']} (conf: {r['confidence']*100:.2f}%)")
+    print("\n" + tabulate(metrics_data, headers=["Metric", "Value"], tablefmt="grid"))
     
-    if results['hiding_failures']:
-        print(f"\n  --- Hiding Failures ---")
-        for r in results['hiding_failures']:
-            print(f"    {r['rule_str']} (conf: {r['confidence']*100:.2f}%)")
-    
-    if results['lost_rules']:
-        print(f"\n  --- Lost Rules ---")
-        for r in results['lost_rules'][:10]:
-            print(f"    {r['rule_str']} (conf: {r['confidence']*100:.2f}%)")
-        if len(results['lost_rules']) > 10:
-            print(f"    ... and {len(results['lost_rules'])-10} more")
-    
-    if results['ghost_rules']:
-        print(f"\n  --- Ghost Rules ---")
-        for r in results['ghost_rules'][:10]:
-            print(f"    {r['rule_str']} (conf: {r['confidence']*100:.2f}%)")
-        if len(results['ghost_rules']) > 10:
-            print(f"    ... and {len(results['ghost_rules'])-10} more")
+    # 2. Detailed Rule Lists (truncated if too many)
+    def print_rule_list(title, rules, max_show=8):
+        if not rules:
+            return
+        print(f"\n[+] {title} ({len(rules)}):")
+        table_rows = []
+        for r in rules[:max_show]:
+            table_rows.append([r['rule_str'], f"{r['confidence']*100:.2f}%"])
+        
+        if len(rules) > max_show:
+            table_rows.append(["...", "..."])
+            
+        print(tabulate(table_rows, headers=["Rule", "Confidence"], tablefmt="simple"))
+
+    print_rule_list("HIDDEN RULES", results['hidden_rules'])
+    print_rule_list("HIDING FAILURES", results['hiding_failures'])
+    print_rule_list("LOST RULES", results['lost_rules'])
+    print_rule_list("GHOST RULES", results['ghost_rules'])
     
     print("\n" + "=" * 70)

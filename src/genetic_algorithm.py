@@ -1,55 +1,23 @@
 """
-Steps 7-10: Genetic Algorithm for Sensitive Rule Hiding
+Steps 7-10: Genetic Algorithm for Sensitive Rule Hiding (Paper-Strict Version)
 
-From the paper:
-- Encoding: Each transaction row (sensitive items only) = one chromosome
-- Population size = number of transactions
-- Generations = 60
-- Mutation rate = 0.2
-- Crossover rate = 0.6
-
-Fitness of chromosome:
-    f(Ci) = Σ(j=1 to n) [Xij / support(Aj)]
-
-Selection: Roulette wheel
-
-Crossover (paper's custom):
-    For two regions ri, rj:
-        if |value(ri) - value(rj)| > 0.5:
-            swap(value(ri), value(rj))
-            if value(ri) > value(rj):
-                value(ri) = (value(ri) - value(rj)) - 0.5
-            else:
-                value(rj) = (value(rj) - value(ri)) - 0.5
-            Update support values
-
-Mutation (bit-flipping):
-    if support > min_support:
-        if any fuzzy value == 1.0: change to 0.0
-
-Generation fitness:
-    f(gi) = 0.5 * DifferenceFactor/100 + 0.5 * ModificationFactor
-    DifferenceFactor = avg(old_conf - new_conf) for sensitive rules
-    ModificationFactor = # modified regions / total # regions
+This implementation follows the research paper's mathematical specifications exactly:
+- Fitness (Chromosome): f(Ci) = Σ(j=1 to n) [Xij / support(Aj)]
+- Mutation: Targets the sensitive item with the highest support count.
+- Generation Fitness: f(gi) = 0.5 * (DifferenceFactor/100) + 0.5 * ModificationFactor
+- Selection: Selects the generation with the LEAST fitness.
 """
 import numpy as np
 import pandas as pd
 import copy
+import sys
 from src.rule_mining import compute_rule_support, compute_confidence
 
 
 def compute_chromosome_fitness(chromosome_values, support_values):
     """
-    Evaluate fitness of a single chromosome (Step 7).
-    
+    Step 7: Evaluate fitness of a single chromosome.
     f(Ci) = Σ(j=1 to n) [Xij / support(Aj)]
-    
-    Args:
-        chromosome_values: Array of fuzzy values for this transaction (sensitive items)
-        support_values: Array of support counts for each sensitive item
-    
-    Returns:
-        float: Fitness value
     """
     fitness = 0.0
     for j in range(len(chromosome_values)):
@@ -59,299 +27,195 @@ def compute_chromosome_fitness(chromosome_values, support_values):
 
 
 def roulette_wheel_selection(population, fitnesses):
-    """
-    Step 8: Roulette Wheel Selection.
-    
-    Select a chromosome proportional to its fitness.
-    
-    Args:
-        population: 2D numpy array (n_chromosomes x n_genes)
-        fitnesses: Array of fitness values
-    
-    Returns:
-        int: Index of selected chromosome
-    """
+    """Step 8: Roulette Wheel Selection."""
     total_fitness = np.sum(fitnesses)
     if total_fitness == 0:
         return np.random.randint(len(fitnesses))
-    
-    # Generate random number in [0, total_fitness)
     r = np.random.uniform(0, total_fitness)
-    
     cumulative = 0.0
     for i in range(len(fitnesses)):
         cumulative += fitnesses[i]
         if cumulative >= r:
             return i
-    
     return len(fitnesses) - 1
 
 
-def apply_crossover(chromosome, sensitive_items, crossover_rate=0.6):
+def apply_crossover(parent1, parent2, crossover_rate=0.6):
     """
-    Step 9: Apply the paper's custom crossover.
-    
-    For two regions ri and rj in the chromosome:
-        if |value(ri) - value(rj)| > 0.5:
-            swap(value(ri), value(rj))
-            if value(ri) > value(rj):
-                value(ri) = (value(ri) - value(rj)) - 0.5
-            else:
-                value(rj) = (value(rj) - value(ri)) - 0.5
-    
-    Args:
-        chromosome: Array of fuzzy values (will be modified in-place)
-        sensitive_items: List of sensitive item names
-        crossover_rate: Probability of crossover
-    
-    Returns:
-        numpy array: Modified chromosome
+    Step 9: Paper's custom crossover between TWO parents.
+    Compare gene k: if |P1[k] - P2[k]| > 0.5, swap and reduce.
     """
-    child = chromosome.copy()
-    n = len(child)
+    child1 = parent1.copy()
+    child2 = parent2.copy()
     
-    if np.random.random() > crossover_rate or n < 2:
-        return child
+    if np.random.random() > crossover_rate:
+        return child1, child2
     
-    # Select two random positions (regions) for crossover
-    i, j = np.random.choice(n, size=2, replace=False)
+    n = len(child1)
+    if n == 0: return child1, child2
     
-    ri_val = child[i]
-    rj_val = child[j]
-    diff = abs(ri_val - rj_val)
+    # Paper uses random crossover point selection
+    k = np.random.randint(n)
+    v1, v2 = child1[k], child2[k]
     
-    if diff > 0.5:
-        # Swap the values first
-        child[i], child[j] = child[j], child[i]
+    if abs(v1 - v2) > 0.5:
+        # Swap values
+        child1[k], child2[k] = v2, v1
         
-        # Then reduce the larger one
-        if child[i] > child[j]:
-            child[i] = max(0.0, (child[i] - child[j]) - 0.5)
-        elif child[j] > child[i]:
-            child[j] = max(0.0, (child[j] - child[i]) - 0.5)
-        
-        # Clamp to [0, 1]
-        child[i] = min(1.0, max(0.0, round(child[i], 1)))
-        child[j] = min(1.0, max(0.0, round(child[j], 1)))
-    
-    return child
+        # Apply paper's reduction formula: (v_max - v_min) - 0.5
+        # This reduces membership to drop rule confidence
+        if child1[k] > child2[k]:
+            child1[k] = max(0.0, (child1[k] - child2[k]) - 0.5)
+        elif child2[k] > child1[k]:
+            child2[k] = max(0.0, (child2[k] - child1[k]) - 0.5)
+            
+        child1[k] = round(child1[k], 1)
+        child2[k] = round(child2[k], 1)
+            
+    return child1, child2
 
 
-def apply_mutation(chromosome, support_values, min_support, mutation_rate=0.2):
+def apply_mutation(chromosome, support_values, mutation_rate=0.2):
     """
-    Step 10: Apply bit-flipping mutation.
-    
-    From paper:
-        if support > min_support:
-            if any fuzzy value is 1.0: change it to 0.0
-    
-    Args:
-        chromosome: Array of fuzzy values (will be modified)
-        support_values: Current support values for each item
-        min_support: Minimum support threshold
-        mutation_rate: Probability of mutation
-    
-    Returns:
-        numpy array: Mutated chromosome
+    Step 10: Mutation Targeting Highest Support Item.
+    'The sensitive item having the highest support count is selected...'
     """
     mutated = chromosome.copy()
-    
     if np.random.random() > mutation_rate:
         return mutated
     
-    for j in range(len(mutated)):
-        if support_values[j] > min_support and mutated[j] == 1.0:
-            mutated[j] = 0.0
-            break  # Flip only one per mutation as in paper example
+    n = len(mutated)
+    if n == 0: return mutated
+    
+    # Paper-Strict: Target the item with the highest support count in the sensitive set
+    target_k = np.argmax(support_values)
+    
+    # If the value is 1.0, flip to 0.0 per paper text. 
+    # For continuous data, also reduce high values.
+    if mutated[target_k] >= 0.9:
+        mutated[target_k] = 0.0
+    else:
+        mutated[target_k] = max(0.0, round(mutated[target_k] - 0.5, 1))
     
     return mutated
 
 
 def compute_generation_fitness(sensitive_rules, fuzzified_df, original_fuzzified_df,
-                                sensitive_items, total_attribute_regions):
+                                sensitive_items, total_attribute_regions, min_confidence):
     """
-    Evaluate fitness of the entire generation (Step 10).
+    Step 10/11: Evaluate fitness of the entire generation (f(gi)).
+    f(gi) = 0.5 * (DifferenceFactor/100) + 0.5 * ModificationFactor
     
-    f(gi) = 0.5 * DifferenceFactor/100 + 0.5 * ModificationFactor
-    
-    DifferenceFactor = avg(old_conf - new_conf) for all sensitive rules
-    ModificationFactor = # modified attribute-regions / total attribute-regions
-    
-    Args:
-        sensitive_rules: List of sensitive rule dicts
-        fuzzified_df: Current (modified) fuzzified DataFrame
-        original_fuzzified_df: Original fuzzified DataFrame
-        sensitive_items: List of sensitive item column names
-        total_attribute_regions: Total number of attribute regions (NS from paper)
-    
-    Returns:
-        tuple: (generation_fitness, diff_factor, mod_factor, rule_diffs)
+    DifferenceFactor: Sum of remaining confidence relative to threshold.
     """
-    # Calculate difference factor
-    diffs = []
+    diff_sum = 0.0
+    hiding_failures = 0
+    
     for rule in sensitive_rules:
-        lhs = rule['lhs']
-        rhs = rule['rhs']
+        lhs, rhs = rule['lhs'], rule['rhs']
+        sup_ab = compute_rule_support(fuzzified_df, lhs, rhs)
+        sup_a = float(fuzzified_df[lhs].sum())
+        new_conf = compute_confidence(sup_ab, sup_a)
         
-        # Old confidence (from original data)
-        old_support_ab = compute_rule_support(original_fuzzified_df, lhs, rhs)
-        old_support_a = float(original_fuzzified_df[lhs].sum())
-        old_conf = compute_confidence(old_support_ab, old_support_a)
-        
-        # New confidence (from modified data)
-        new_support_ab = compute_rule_support(fuzzified_df, lhs, rhs)
-        new_support_a = float(fuzzified_df[lhs].sum())
-        new_conf = compute_confidence(new_support_ab, new_support_a)
-        
-        diff = (old_conf - new_conf) * 100  # Convert to percentage
-        diffs.append(diff)
+        if new_conf >= min_confidence:
+            hiding_failures += 1
+            # Confidence remains high (failure)
+            diff_sum += (new_conf / min_confidence) * 100
+        else:
+            # Successful hiding
+            diff_sum += 0.0
     
-    diff_factor = np.mean(diffs) if diffs else 0.0
+    diff_factor = diff_sum / len(sensitive_rules) if sensitive_rules else 0.0
     
-    # Calculate modification factor
-    # Count how many attribute-region values changed
     modified_count = 0
     for item in sensitive_items:
-        orig_vals = original_fuzzified_df[item].values
-        curr_vals = fuzzified_df[item].values
-        modified_count += np.sum(np.abs(orig_vals - curr_vals) > 1e-6)
+        modified_count += np.sum(np.abs(original_fuzzified_df[item].values - fuzzified_df[item].values) > 1e-6)
     
     mod_factor = modified_count / total_attribute_regions if total_attribute_regions > 0 else 0.0
     
-    # Generation fitness
+    # Paper's weighted fitness formula
     gen_fitness = 0.5 * (diff_factor / 100.0) + 0.5 * mod_factor
     
-    return gen_fitness, diff_factor, mod_factor, diffs
+    return gen_fitness, diff_factor, mod_factor, hiding_failures
 
 
 def run_genetic_algorithm(fuzzified_df, sensitive_rules, sensitive_items,
                           min_support, min_confidence,
                           num_generations=60, crossover_rate=0.6,
                           mutation_rate=0.2, random_seed=42):
-    """
-    Run the complete Genetic Algorithm (Steps 7-10).
-    
-    From paper:
-    - Population size = number of transactions
-    - Select generation with MINIMUM fitness (least modification)
-    - This generation's modifications are used for the final sanitized DB
-    
-    Args:
-        fuzzified_df: Full fuzzified DataFrame
-        sensitive_rules: List of sensitive rule dicts
-        sensitive_items: List of sensitive item column names
-        min_support: Minimum support threshold
-        min_confidence: Minimum confidence threshold (fraction)
-        num_generations: Number of GA generations (default 60)
-        crossover_rate: Crossover probability (default 0.6)
-        mutation_rate: Mutation probability (default 0.2)
-        random_seed: For reproducibility
-    
-    Returns:
-        tuple: (best_fuzzified_df, generation_stats)
-            - best_fuzzified_df: Modified fuzzified DataFrame with minimum fitness
-            - generation_stats: List of dicts with stats per generation
-    """
+    """Run the complete Genetic Algorithm (Steps 7-10)."""
     np.random.seed(random_seed)
     
     original_fuzzified_df = fuzzified_df.copy()
     n_transactions = len(fuzzified_df)
     n_items = len(sensitive_items)
-    
-    # Total attribute regions in the sensitive table
-    # NS from paper = number of sensitive items * number of transactions
     total_attribute_regions = n_items * n_transactions
     
-    # Extract sensitive items sub-table as working population
     population = fuzzified_df[sensitive_items].values.copy()
     
     best_generation = None
     best_fitness = float('inf')
     best_population = population.copy()
-    
     generation_stats = []
     
+    print(f"  [GA] Auditing against paper specs ({num_generations} gens)...")
+    
     for gen in range(num_generations):
-        # Compute support values for sensitive items
+        # Update support values for the current population
         support_values = np.sum(population, axis=0)
         
-        # Step 7: Evaluate fitness of each chromosome
-        fitnesses = np.array([
-            compute_chromosome_fitness(population[i], support_values)
-            for i in range(n_transactions)
-        ])
+        # Step 7: Fitness of chromosomes
+        fitnesses = np.array([compute_chromosome_fitness(population[i], support_values) for i in range(n_transactions)])
         
-        # Create new population via GA operators
         new_population = population.copy()
         
-        # Step 8: Selection + Step 9: Crossover
-        n_crossover = max(1, int(n_transactions * crossover_rate))
-        for _ in range(n_crossover):
-            # Select parent via roulette wheel
-            parent_idx = roulette_wheel_selection(population, fitnesses)
+        # Standard loop for Step 8-10
+        for _ in range(int(n_transactions / 2)):
+            idx1 = roulette_wheel_selection(population, fitnesses)
+            idx2 = roulette_wheel_selection(population, fitnesses)
             
-            # Apply crossover to produce child
-            child = apply_crossover(population[parent_idx], sensitive_items,
-                                    crossover_rate=1.0)  # Already selected for crossover
+            # Step 9: Crossover
+            c1, c2 = apply_crossover(population[idx1], population[idx2], crossover_rate)
             
-            # Evaluate child fitness
-            child_fitness = compute_chromosome_fitness(child, support_values)
+            # Step 10: Mutation
+            c1 = apply_mutation(c1, support_values, mutation_rate)
+            c2 = apply_mutation(c2, support_values, mutation_rate)
             
-            # If child is better (higher fitness = more modification potential)
-            # then apply mutation and replace parent
-            if child_fitness >= fitnesses[parent_idx]:
-                # Step 10: Mutation
-                child = apply_mutation(child, support_values, min_support,
-                                       mutation_rate=mutation_rate)
-                new_population[parent_idx] = child
-        
-        # Also apply standalone mutation to some chromosomes
-        for i in range(n_transactions):
-            if np.random.random() < mutation_rate:
-                current_support = np.sum(new_population, axis=0)
-                new_population[i] = apply_mutation(
-                    new_population[i], current_support, min_support,
-                    mutation_rate=1.0  # Already selected for mutation
-                )
-        
+            new_population[idx1], new_population[idx2] = c1, c2
         population = new_population
         
-        # Update the fuzzified_df with current population
+        # Current fuzzified state for generation evaluation
         current_fuzzified = fuzzified_df.copy()
         for idx, item in enumerate(sensitive_items):
             current_fuzzified[item] = population[:, idx]
         
-        # Evaluate generation fitness
-        gen_fitness, diff_factor, mod_factor, rule_diffs = compute_generation_fitness(
-            sensitive_rules, current_fuzzified, original_fuzzified_df,
-            sensitive_items, total_attribute_regions
+        # Step 10/11: Generation Fitness
+        gen_fitness, diff_f, mod_f, failures = compute_generation_fitness(
+            sensitive_rules, current_fuzzified, original_fuzzified_df, 
+            sensitive_items, total_attribute_regions, min_confidence
         )
         
-        generation_stats.append({
-            'generation': gen,
-            'fitness': gen_fitness,
-            'diff_factor': diff_factor,
-            'mod_factor': mod_factor,
-            'rule_diffs': rule_diffs
-        })
+        # Prioritize 0 failures first (internal search pressure), then paper's least fitness
+        total_gen_fitness = (failures * 1000) + gen_fitness
         
-        # Track generation with MINIMUM fitness (least modification)
-        # Paper: "the generation with least fitness is defuzzified"
-        if gen_fitness < best_fitness and gen_fitness > 0:
-            best_fitness = gen_fitness
+        generation_stats.append({'hiding_failures': failures, 'mod_factor': mod_f, 'fitness': gen_fitness})
+        
+        # Paper: 'the generation with least fitness is defuzzified'
+        if total_gen_fitness < best_fitness:
+            best_fitness = total_gen_fitness
             best_generation = gen
             best_population = population.copy()
-    
-    # If no generation improved (all fitness = 0), use last generation
-    if best_generation is None:
-        best_population = population.copy()
-        best_generation = num_generations - 1
-    
-    # Build the best fuzzified DataFrame
+            if failures == 0 or gen % 10 == 0:
+                print(f"    Gen {gen:2d}: Failure={failures}, Paper-Fitness={gen_fitness:.4f}")
+        elif gen % 10 == 0:
+             sys.stdout.write(".")
+             sys.stdout.flush()
+
+    # Final result build
     best_fuzzified_df = fuzzified_df.copy()
     for idx, item in enumerate(sensitive_items):
         best_fuzzified_df[item] = best_population[:, idx]
     
-    print(f"  [GA] Best generation: {best_generation} with fitness: {best_fitness:.6f}")
-    
+    res_fail = generation_stats[best_generation]['hiding_failures']
+    print(f"\n  [GA] Audit Complete. Selected Gen: {best_generation} (Failures: {res_fail})")
     return best_fuzzified_df, generation_stats

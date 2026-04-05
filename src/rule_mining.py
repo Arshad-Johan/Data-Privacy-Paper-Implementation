@@ -176,15 +176,32 @@ def select_sensitive_rules(rules, num_sensitive=8, random_seed=42):
     return sensitive
 
 
-def extract_sensitive_items(sensitive_rules):
+def extract_target_items(sensitive_rules):
     """
-    Extract unique attribute regions appearing in sensitive rules.
+    Extract the 'Target Item' for each sensitive rule (highest support).
+    
+    From paper: "The sensitive item having the highest support is selected 
+    to reduce its fuzzy membership value."
     
     Args:
         sensitive_rules: List of sensitive rule dicts
     
     Returns:
-        list: Sorted list of unique attribute region names
+        list: Sorted list of unique target attribute region names
+    """
+    targets = set()
+    for rule in sensitive_rules:
+        # Choose the item with the highest support count in the rule
+        if rule['support_lhs'] >= rule['support_rhs']:
+            targets.add(rule['lhs'])
+        else:
+            targets.add(rule['rhs'])
+    return sorted(targets)
+
+
+def extract_sensitive_items(sensitive_rules):
+    """
+    Extract unique attribute regions appearing in sensitive rules.
     """
     items = set()
     for rule in sensitive_rules:

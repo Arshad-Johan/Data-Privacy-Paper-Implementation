@@ -18,6 +18,7 @@ import sys
 import time
 import numpy as np
 import pandas as pd
+from tabulate import tabulate
 
 from src.preprocessing import clean_data
 from src.fuzzification import fuzzify_database, compute_support_counts
@@ -46,100 +47,73 @@ def run_pipeline(dataset_path, dataset_type, min_support, min_confidence,
                  num_generations=NUM_GENERATIONS, verbose=True):
     """
     Run the complete privacy-preserving pipeline.
-    
-    Args:
-        dataset_path: Path to dataset CSV
-        dataset_type: "breast_cancer" or "abalone"
-        min_support: Minimum support threshold
-        min_confidence: Minimum confidence threshold (as fraction, e.g., 0.7)
-        num_transactions: Number of transactions to use (None = all)
-        num_sensitive: Number of sensitive rules to select
-        num_generations: Number of GA generations
-        verbose: Print detailed output
-    
-    Returns:
-        dict: Results including all metrics, rules, and data
     """
     start_time = time.time()
     
+    display_name = dataset_type.replace('_', ' ').title()
+    
     if verbose:
-        print("\n" + "=" * 70)
-        print(f"  PRIVACY PRESERVING FUZZY ASSOCIATION RULE HIDING")
-        print(f"  Dataset: {dataset_type} | Min Support: {min_support} | "
-              f"Min Confidence: {min_confidence*100:.0f}%")
-        print("=" * 70)
+        print("\n" + "╔" + "═" * 68 + "╗")
+        print("║" + "PRIVACY PRESERVING FUZZY ASSOCIATION RULE HIDING".center(68) + "║")
+        print("╠" + "═" * 68 + "╣")
+        print("║" + f"Dataset: {display_name} | Sup: {min_support} | Conf: {min_confidence*100:.0f}%".center(68) + "║")
+        print("╚" + "═" * 68 + "╝")
     
     # ─── Step 1: Clean ───
-    if verbose:
-        print("\n[STEP 1] Cleaning database D → C")
+    if verbose: print(f"\n[*] [STEP 1] Cleaning database D → C...")
     cleaned_df = clean_data(dataset_path, dataset_type)
     
     if num_transactions is not None and num_transactions < len(cleaned_df):
         cleaned_df = cleaned_df.iloc[:num_transactions].reset_index(drop=True)
     
     if verbose:
-        print(f"  Transactions: {len(cleaned_df)}, Attributes: {len(cleaned_df.columns)}")
-        print(f"  Columns: {list(cleaned_df.columns)}")
+        print(f"    - Transactions: {len(cleaned_df)}")
+        print(f"    - Attributes: {len(cleaned_df.columns)}")
     
     # ─── Step 2: Fuzzify ───
-    if verbose:
-        print("\n[STEP 2] Fuzzifying C → F (triangular membership, 3 regions per attr)")
+    if verbose: print(f"\n[*] [STEP 2] Fuzzifying C → F (Triangular Membership)...")
     fuzzified_df, attr_ranges = fuzzify_database(cleaned_df)
     
     if verbose:
-        print(f"  Fuzzy regions: {len(fuzzified_df.columns)}")
+        print(f"    - Created {len(fuzzified_df.columns)} fuzzy regions.")
         support_counts = compute_support_counts(fuzzified_df)
-        print(f"  Support counts (top 10):")
-        top_items = support_counts.sort_values(ascending=False).head(10)
-        for item, count in top_items.items():
-            print(f"    {item}: {count:.2f}")
+        top_items = support_counts.sort_values(ascending=False).head(5)
+        table = [[k, f"{v:.2f}"] for k, v in top_items.items()]
+        print("    - Top Support Counts:")
+        print(tabulate(table, headers=["Fuzzy Item", "Support"], tablefmt="simple", stralign="right"))
     
     # ─── Steps 3-5: Mine Rules ───
-    if verbose:
-        print(f"\n[STEP 3-5] Mining fuzzy association rules")
+    if verbose: print(f"\n[*] [STEP 3-5] Mining Fuzzy Association Rules...")
     all_rules = mine_rules(fuzzified_df, min_support, min_confidence)
     
     if verbose:
-        print(f"  Total rules found: {len(all_rules)}")
+        print(f"    - Total rules found: {len(all_rules)}")
         if all_rules:
-            print(f"  Sample rules:")
-            for r in all_rules[:5]:
-                print(f"    {r['rule_str']} (conf: {r['confidence']*100:.2f}%)")
+            print("    - Sample Rules:")
+            table = [[r['rule_str'], f"{r['confidence']*100:.1f}%"] for r in all_rules[:5]]
+            print(tabulate(table, headers=["Rule", "Conf"], tablefmt="simple"))
     
     if not all_rules:
-        if verbose:
-            print("  [WARNING] No rules found! Try adjusting min_support/min_confidence.")
-        return {
-            'original_rules': [],
-            'sensitive_rules': [],
-            'sanitized_rules': [],
-            'evaluation': None,
-            'cleaned_df': cleaned_df,
-            'sanitized_df': cleaned_df.copy(),
-            'total_entries': len(cleaned_df) * len(cleaned_df.columns),
-            'modified_entries': 0,
-        }
+        if verbose: print("    [!] No rules found. Stopping pipeline.")
+        return None
     
     # ─── Step 6: Select Sensitive Rules ───
-    if verbose:
-        print(f"\n[STEP 6] Selecting {num_sensitive} sensitive rules (random)")
+    if verbose: print(f"\n[*] [STEP 6] Selecting {num_sensitive} Sensitive Rules...")
     sensitive_rules = select_sensitive_rules(all_rules, num_sensitive, RANDOM_SEED)
-    sensitive_items = extract_sensitive_items(sensitive_rules)
+    
+    # Global search: Extract all items in sensitive rules for GA flexibility
+    from src.rule_mining import extract_sensitive_items
+    target_items = extract_sensitive_items(sensitive_rules)
     
     if verbose:
-        print(f"  Sensitive rules ({len(sensitive_rules)}):")
-        for r in sensitive_rules:
-            print(f"    {r['rule_str']} (conf: {r['confidence']*100:.2f}%)")
-        print(f"  Sensitive items: {sensitive_items}")
+        table = [[r['rule_str'], f"{r['confidence']*100:.1f}%"] for r in sensitive_rules]
+        print(tabulate(table, headers=["Sensitive Rule", "Conf"], tablefmt="simple"))
+        print(f"    - Global Search Space: {len(target_items)} attribute regions.")
     
     # ─── Steps 7-10: Genetic Algorithm ───
-    if verbose:
-        print(f"\n[STEP 7-10] Running Genetic Algorithm")
-        print(f"  Generations: {num_generations}, Crossover: {CROSSOVER_RATE}, "
-              f"Mutation: {MUTATION_RATE}")
-    
+    if verbose: print(f"\n[*] [STEP 7-10] Executing Genetic Algorithm (Global Search)...")
     sanitized_fuzzified_df, gen_stats = run_genetic_algorithm(
-        fuzzified_df, sensitive_rules, sensitive_items,
+        fuzzified_df, sensitive_rules, target_items,
         min_support, min_confidence,
         num_generations=num_generations,
         crossover_rate=CROSSOVER_RATE,
@@ -148,14 +122,12 @@ def run_pipeline(dataset_path, dataset_type, min_support, min_confidence,
     )
     
     # ─── Defuzzify ───
-    if verbose:
-        print(f"\n[STEP 11-14] Defuzzifying F → D' (centroid method)")
+    if verbose: print(f"\n[*] [STEP 11-14] Defuzzifying F → D' (Restoring Quantitative Values)...")
     original_attributes = cleaned_df.columns.tolist()
     sanitized_df = defuzzify_database(sanitized_fuzzified_df, original_attributes, attr_ranges)
     
     # ─── Evaluate ───
-    if verbose:
-        print(f"\n[STEP 15] Evaluating sanitization results")
+    if verbose: print(f"\n[*] [STEP 15] Evaluating Sanitization Metrics...")
     evaluation = full_evaluation(
         fuzzified_df, sanitized_fuzzified_df,
         sensitive_rules, min_support, min_confidence
@@ -167,20 +139,10 @@ def run_pipeline(dataset_path, dataset_type, min_support, min_confidence,
         print_evaluation(evaluation, cleaned_df, sanitized_df)
     
     elapsed = time.time() - start_time
-    if verbose:
-        print(f"\n  Pipeline completed in {elapsed:.2f}s")
+    if verbose: print(f"\n[+] Pipeline completed in {elapsed:.2f}s")
     
     return {
-        'original_rules': all_rules,
-        'sensitive_rules': sensitive_rules,
-        'sanitized_rules': evaluation['sanitized_rules'],
         'evaluation': evaluation,
-        'cleaned_df': cleaned_df,
-        'sanitized_df': sanitized_df,
-        'fuzzified_df': fuzzified_df,
-        'sanitized_fuzzified_df': sanitized_fuzzified_df,
-        'attr_ranges': attr_ranges,
-        'generation_stats': gen_stats,
         'total_entries': total_entries,
         'modified_entries': modified_entries,
         'elapsed_time': elapsed,
@@ -188,42 +150,58 @@ def run_pipeline(dataset_path, dataset_type, min_support, min_confidence,
 
 
 def main():
-    """Run the full pipeline on both datasets."""
+    """Run the full pipeline on both datasets and show summary."""
     data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
     
-    # Download datasets if needed
+    # Download datasets
     from data.download_data import download_all
     download_all()
     
-    # ─── Breast Cancer Dataset ───
-    print("\n" + "#" * 70)
-    print("#  DATASET 1: Wisconsin Breast Cancer")
-    print("#" * 70)
+    results = []
+    
+    # ─── Breast Cancer ───
+    print("\n" + "█" * 70)
+    print("█  DATASET 1: Wisconsin Breast Cancer".center(68).center(70, '█'))
+    print("█" * 70)
     
     bc_path = os.path.join(data_dir, "breast_cancer.csv")
-    bc_results = run_pipeline(
-        bc_path, "breast_cancer",
-        min_support=2.3,    # From paper: "Minimum support for breast cancer was 2.3"
-        min_confidence=0.7, # 70%
-        num_transactions=None,  # Use all
-    )
+    bc_res = run_pipeline(bc_path, "breast_cancer", 2.3, 0.7)
+    if bc_res: results.append(("Breast Cancer", bc_res))
     
-    # ─── Abalone Dataset ───
-    print("\n" + "#" * 70)
-    print("#  DATASET 2: Abalone")
-    print("#" * 70)
+    # ─── Abalone ───
+    print("\n" + "█" * 70)
+    print("█  DATASET 2: Abalone".center(68).center(70, '█'))
+    print("█" * 70)
     
     ab_path = os.path.join(data_dir, "abalone.csv")
-    ab_results = run_pipeline(
-        ab_path, "abalone",
-        min_support=30,     # From paper: "Minimum support for abalone was 30"
-        min_confidence=0.6, # 60%
-        num_transactions=None,
-    )
+    ab_res = run_pipeline(ab_path, "abalone", 30, 0.6)
+    if ab_res: results.append(("Abalone", ab_res))
     
-    print("\n" + "#" * 70)
-    print("#  ALL DONE")
-    print("#" * 70)
+    # ─── Final Multi-Dataset Summary ───
+    if results:
+        print("\n\n" + "╔" + "═" * 68 + "╗")
+        print("║" + "FINAL SUMMARY ACROSS DATASETS".center(68) + "║")
+        print("╚" + "═" * 68 + "╝")
+        
+        summary_table = []
+        for name, res in results:
+            eval_res = res['evaluation']
+            summary_table.append([
+                name,
+                eval_res['original_rule_count'],
+                f"{eval_res['hidden_rule_count']}/{eval_res['sensitive_rule_count']}",
+                eval_res['lost_rule_count'],
+                eval_res['ghost_rule_count'],
+                f"{res['modified_entries']/res['total_entries']*100:.1f}%"
+            ])
+            
+        print(tabulate(summary_table, 
+                       headers=["Dataset", "Total Rules", "Hidden/Target", "Lost", "Ghost", "Mod %"],
+                       tablefmt="fancy_grid"))
+
+    print("\n" + "⠿" * 70)
+    print("  ALL TASKS COMPLETE".center(70))
+    print("⠿" * 70 + "\n")
 
 
 if __name__ == "__main__":
